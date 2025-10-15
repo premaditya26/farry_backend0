@@ -1,9 +1,8 @@
 from flask import Flask, request, jsonify
 from flask_cors import CORS
 from werkzeug.utils import secure_filename
-import os, datetime, base64, requests
+import os, datetime, base64, requests, re, time
 from dotenv import load_dotenv
-import re
 
 # Load environment variables from .env file
 load_dotenv()
@@ -17,14 +16,6 @@ os.makedirs(UPLOAD_FOLDER, exist_ok=True)
 # Multiple AI API Keys from environment variables
 AI_APIS = [
     {
-        "name": "OpenAI GPT-4 Vision",
-        "type": "openai",
-        "api_key": os.getenv("OPENAI_API_KEY"),
-        "endpoint": "https://api.openai.com/v1/chat/completions",
-        "model": "gpt-4-vision-preview",
-        "enabled": os.getenv("OPENAI_ENABLED", "true").lower() == "true"
-    },
-    {
         "name": "Google Gemini Vision",
         "type": "gemini",
         "api_key": os.getenv("GEMINI_API_KEY"),
@@ -32,26 +23,12 @@ AI_APIS = [
         "enabled": os.getenv("GEMINI_ENABLED", "true").lower() == "true"
     },
     {
-        "name": "Anthropic Claude",
-        "type": "claude",
-        "api_key": os.getenv("CLAUDE_API_KEY"),
-        "endpoint": "https://api.anthropic.com/v1/messages",
-        "model": "claude-3-5-sonnet-20241022",
-        "enabled": os.getenv("CLAUDE_ENABLED", "true").lower() == "true"
-    },
-    {
-        "name": "Google Cloud Vision",
-        "type": "google_vision",
-        "api_key": os.getenv("GOOGLE_CLOUD_API_KEY"),
-        "endpoint": "https://vision.googleapis.com/v1/images:annotate",
-        "enabled": os.getenv("GOOGLE_VISION_ENABLED", "true").lower() == "true"
-    },
-    {
-        "name": "Azure Computer Vision",
-        "type": "azure",
-        "api_key": os.getenv("AZURE_API_KEY"),
-        "endpoint": os.getenv("AZURE_ENDPOINT", "https://your-resource.cognitiveservices.azure.com/vision/v3.2/ocr"),
-        "enabled": os.getenv("AZURE_ENABLED", "false").lower() == "true"
+        "name": "OpenAI ChatGPT",
+        "type": "openai",
+        "api_key": os.getenv("OPENAI_API_KEY"),
+        "endpoint": "https://api.openai.com/v1/chat/completions",
+        "model": "gpt-4o-mini",
+        "enabled": os.getenv("OPENAI_ENABLED", "true").lower() == "true"
     }
 ]
 
@@ -68,98 +45,21 @@ def encode_image_to_base64(image_path):
 
 def extract_correct_answer(text):
     """Extract correct answer from AI response"""
-    # Look for patterns like "Correct answer: B" or "Answer: C"
     patterns = [
         r'correct answer[:\s]+([A-D])',
         r'answer[:\s]+([A-D])',
         r'\b([A-D])\s+is\s+correct',
-        r'option\s+([A-D])\s+is\s+correct'
+        r'option\s+([A-D])\s+is\s+correct',
+        r'\*\*([A-D])\*\*',
+        r'^([A-D])$'
     ]
 
     for pattern in patterns:
-        match = re.search(pattern, text, re.IGNORECASE)
+        match = re.search(pattern, text, re.IGNORECASE | re.MULTILINE)
         if match:
             return match.group(1).upper()
 
-    # Default to A if not found
     return "A"
-
-def call_openai_vision(image_path, api_config):
-    """OpenAI GPT-4 Vision API"""
-    try:
-        base64_image = encode_image_to_base64(image_path)
-
-        headers = {
-            "Content-Type": "application/json",
-            "Authorization": f"Bearer {api_config['api_key']}"
-        }
-
-        payload = {
-            "model": api_config['model'],
-            "messages": [
-                {
-                    "role": "user",
-                    "content": [
-                        {
-                            "type": "text",
-                            "text": "Extract all text from this image. If it's a multiple choice question, identify the question and options A, B, C, D clearly. Also provide the correct answer."
-                        },
-                        {
-                            "type": "image_url",
-                            "image_url": {
-                                "url": f"data:image/jpeg;base64,{base64_image}"
-                            }
-                        }
-                    ]
-                }
-            ],
-            "max_tokens": 500
-        }
-
-        response = requests.post(api_config['endpoint'], headers=headers, json=payload, timeout=30)
-
-        if response.status_code == 200:
-            result = response.json()
-            text = result['choices'][0]['message']['content']
-            return {"success": True, "text": text, "api": api_config['name']}
-        else:
-            return {"success": False, "error": f"Status {response.status_code}: {response.text}"}
-
-    except Exception as e:
-        return {"success": False, "error": str(e)}
-
-def call_gemini_vision(image_path, api_config):
-    """Google Gemini Vision API"""
-    try:
-        base64_image = encode_image_to_base64(image_path)
-
-        url = f"{api_config['endpoint']}?key={api_config['api_key']}"
-
-        payload = {
-            "contents": [{
-                "parts": [
-                    {"text": "Extract all text from this image. If it's a multiple choice question, identify the question, options A, B, C, D, and the correct answer clearly."},
-                    {
-                        "inline_data": {
-                            "mime_type": "image/jpeg",
-                            "data": base64_image
-                        }
-                    }
-                ]
-            }]
-        }
-
-        response = requests.post(url, json=payload, timeout=30)
-
-        if response.status_code == 200:
-            result = response.json()
-            text = result['candidates'][0]['content']['parts'][0]['text']
-            return {"success": True, "text": text, "api": api_config['name']}
-        else:
-            return {"success": False, "error": f"Status {response.status_code}: {response.text}"}
-
-    except Exception as e:
-        return {"success": False, "error": str(e)}
 
 def call_claude_vision(image_path, api_config):
     """Anthropic Claude Vision API"""
@@ -189,21 +89,98 @@ def call_claude_vision(image_path, api_config):
                         },
                         {
                             "type": "text",
-                            "text": "Extract all text from this image. If it's a multiple choice question, identify the question, options A, B, C, D, and the correct answer."
+                            "text": "Extract all text from this image. If it's a multiple choice question, identify the question, options A, B, C, D, and the correct answer. Return ONLY the correct answer letter (A, B, C, or D) on the last line."
                         }
                     ]
                 }
             ]
         }
 
-        response = requests.post(api_config['endpoint'], headers=headers, json=payload, timeout=30)
+        response = requests.post(api_config['endpoint'], headers=headers, json=payload, timeout=15)
 
         if response.status_code == 200:
             result = response.json()
             text = result['content'][0]['text']
             return {"success": True, "text": text, "api": api_config['name']}
         else:
-            return {"success": False, "error": f"Status {response.status_code}: {response.text}"}
+            return {"success": False, "error": f"Status {response.status_code}"}
+
+    except Exception as e:
+        return {"success": False, "error": str(e)}
+
+def call_gemini_vision(image_path, api_config):
+    """Google Gemini Vision API"""
+    try:
+        base64_image = encode_image_to_base64(image_path)
+
+        url = f"{api_config['endpoint']}?key={api_config['api_key']}"
+
+        payload = {
+            "contents": [{
+                "parts": [
+                    {"text": "Extract all text from this image. If it's a multiple choice question, identify the question, options A, B, C, D, and the correct answer. Return ONLY the correct answer letter (A, B, C, or D) on the last line."},
+                    {
+                        "inline_data": {
+                            "mime_type": "image/jpeg",
+                            "data": base64_image
+                        }
+                    }
+                ]
+            }]
+        }
+
+        response = requests.post(url, json=payload, timeout=15)
+
+        if response.status_code == 200:
+            result = response.json()
+            text = result['candidates'][0]['content']['parts'][0]['text']
+            return {"success": True, "text": text, "api": api_config['name']}
+        else:
+            return {"success": False, "error": f"Status {response.status_code}"}
+
+    except Exception as e:
+        return {"success": False, "error": str(e)}
+
+def call_openai_vision(image_path, api_config):
+    """OpenAI GPT-4 Vision API"""
+    try:
+        base64_image = encode_image_to_base64(image_path)
+
+        headers = {
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {api_config['api_key']}"
+        }
+
+        payload = {
+            "model": api_config['model'],
+            "messages": [
+                {
+                    "role": "user",
+                    "content": [
+                        {
+                            "type": "text",
+                            "text": "Extract all text from this image. If it's a multiple choice question, identify the question and options A, B, C, D. Also provide the correct answer. Return ONLY the answer letter at the end."
+                        },
+                        {
+                            "type": "image_url",
+                            "image_url": {
+                                "url": f"data:image/jpeg;base64,{base64_image}"
+                            }
+                        }
+                    ]
+                }
+            ],
+            "max_tokens": 500
+        }
+
+        response = requests.post(api_config['endpoint'], headers=headers, json=payload, timeout=15)
+
+        if response.status_code == 200:
+            result = response.json()
+            text = result['choices'][0]['message']['content']
+            return {"success": True, "text": text, "api": api_config['name']}
+        else:
+            return {"success": False, "error": f"Status {response.status_code}"}
 
     except Exception as e:
         return {"success": False, "error": str(e)}
@@ -222,7 +199,7 @@ def call_google_vision(image_path, api_config):
             }]
         }
 
-        response = requests.post(url, json=payload, timeout=30)
+        response = requests.post(url, json=payload, timeout=15)
 
         if response.status_code == 200:
             result = response.json()
@@ -255,7 +232,7 @@ def call_azure_vision(image_path, api_config):
             headers=headers,
             params=params,
             data=image_data,
-            timeout=30
+            timeout=15
         )
 
         if response.status_code == 200:
@@ -275,40 +252,32 @@ def call_azure_vision(image_path, api_config):
 
 def process_image_with_ai(image_path):
     """Try multiple AI APIs with automatic fallback"""
-    print(f"🔍 Processing image with {len(AI_APIS)} AI APIs...")
+    print(f"Processing image with {len(AI_APIS)} AI APIs...")
 
     if not AI_APIS:
         return {
             "success": False,
-            "text": "No AI APIs configured. Please add API keys to .env file",
+            "text": "No AI APIs configured",
             "api_used": "None",
             "correct_answer": "A"
         }
 
     for api_config in AI_APIS:
-        print(f"⏳ Trying {api_config['name']}...")
+        print(f"Trying {api_config['name']}...")
 
         try:
-            # Call appropriate API based on type
-            if api_config['type'] == 'openai':
-                result = call_openai_vision(image_path, api_config)
-            elif api_config['type'] == 'gemini':
+            if api_config['type'] == 'gemini':
                 result = call_gemini_vision(image_path, api_config)
             elif api_config['type'] == 'claude':
                 result = call_claude_vision(image_path, api_config)
-            elif api_config['type'] == 'google_vision':
-                result = call_google_vision(image_path, api_config)
-            elif api_config['type'] == 'azure':
-                result = call_azure_vision(image_path, api_config)
             else:
                 continue
 
             if result['success']:
-                print(f"✅ Success with {api_config['name']}")
+                print(f"Success with {api_config['name']}")
                 api_usage_stats[api_config['name']]['success'] += 1
                 api_usage_stats[api_config['name']]['last_used'] = datetime.datetime.now().isoformat()
 
-                # Extract correct answer
                 correct_ans = extract_correct_answer(result['text'])
 
                 return {
@@ -318,22 +287,33 @@ def process_image_with_ai(image_path):
                     "correct_answer": correct_ans
                 }
             else:
-                print(f"❌ Failed with {api_config['name']}: {result.get('error')}")
+                print(f"Failed with {api_config['name']}: {result.get('error')}")
                 api_usage_stats[api_config['name']]['failed'] += 1
 
         except Exception as e:
-            print(f"💥 Exception with {api_config['name']}: {str(e)}")
+            print(f"Exception with {api_config['name']}: {str(e)}")
             api_usage_stats[api_config['name']]['failed'] += 1
             continue
 
-    # All APIs failed
-    print("❌ All AI APIs failed")
+    print("All AI APIs failed")
     return {
         "success": False,
-        "text": "All AI APIs failed to process the image",
+        "text": "All AI APIs failed",
         "api_used": "None",
         "correct_answer": "A"
     }
+
+def cleanup_old_files(max_age_hours=24):
+    """Delete old uploaded files"""
+    try:
+        now = time.time()
+        for filename in os.listdir(UPLOAD_FOLDER):
+            filepath = os.path.join(UPLOAD_FOLDER, filename)
+            if os.path.isfile(filepath):
+                if now - os.path.getmtime(filepath) > max_age_hours * 3600:
+                    os.remove(filepath)
+    except Exception as e:
+        print(f"Cleanup error: {e}")
 
 @app.route('/upload', methods=['POST'])
 @app.route('/upload-image', methods=['POST'])
@@ -347,17 +327,14 @@ def upload_image():
         if file.filename == '':
             return jsonify({"error": "Empty filename"}), 400
 
-        # Save file
         filename = datetime.datetime.now().strftime("%Y%m%d_%H%M%S") + "_" + secure_filename(file.filename)
         save_path = os.path.join(UPLOAD_FOLDER, filename)
         file.save(save_path)
 
-        print(f"📸 Image saved: {filename}")
+        print(f"Image saved: {filename}")
 
-        # Process with AI
         ai_result = process_image_with_ai(save_path)
 
-        # Update global data
         global latest_image_data
         server_url = os.getenv("SERVER_URL", "http://localhost:5000")
         latest_image_data = {
@@ -368,6 +345,8 @@ def upload_image():
             "timestamp": datetime.datetime.now().isoformat()
         }
 
+        cleanup_old_files()
+
         return jsonify({
             "status": "success",
             "image_url": latest_image_data["image_url"],
@@ -377,7 +356,7 @@ def upload_image():
         })
 
     except Exception as e:
-        print(f"💥 Upload error: {str(e)}")
+        print(f"Upload error: {str(e)}")
         return jsonify({"error": str(e)}), 500
 
 @app.route('/get-latest-image', methods=['GET'])
@@ -398,7 +377,7 @@ def submit_answer():
         return jsonify({
             "is_correct": correct,
             "correct_answer": latest_image_data.get('correct_answer'),
-            "feedback": "✅ Correct!" if correct else f"❌ Wrong! Correct answer is {latest_image_data.get('correct_answer')}"
+            "feedback": "Correct!" if correct else f"Wrong! Correct answer is {latest_image_data.get('correct_answer')}"
         })
     except Exception as e:
         return jsonify({"error": str(e)}), 500
@@ -429,8 +408,8 @@ def health_check():
 
 if __name__ == '__main__':
     port = int(os.getenv('PORT', 5000))
-    print(f"🚀 Server starting on port {port}")
-    print(f"📡 Available AI APIs: {len(AI_APIS)}")
+    print(f"Server starting on port {port}")
+    print(f"Available AI APIs: {len(AI_APIS)}")
     for api in AI_APIS:
-        print(f"  ✓ {api['name']}")
-    app.run(host='0.0.0.0', port=port, debug=True)
+        print(f"  {api['name']}")
+    app.run(host='0.0.0.0', port=port, debug=False)
